@@ -1,0 +1,123 @@
+name: sgte-local
+
+x-postgres-client: &postgres-client
+  PGHOST: postgres
+  PGUSER: sgte_demo
+  PGPASSWORD: ${SGTE_DB_PASSWORD:-sgte-local-db-only}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sgte_demo
+      POSTGRES_PASSWORD: ${SGTE_DB_PASSWORD:-sgte-local-db-only}
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d postgres']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  db-init:
+    image: postgres:17-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *postgres-client
+    volumes:
+      - ./docker/db:/setup:ro
+      - ./database:/sql/backend:ro
+      - ${SGTE_AUX_DIR:-../backend-AUX}/database:/sql/aux:ro
+    command: [sh, /setup/init.sh]
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+    command: [azurite-blob, --blobHost, 0.0.0.0, --location, /data, --disableProductStyleUrl]
+    volumes:
+      - azurite-data:/data
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://localhost:10000/devstoreaccount1?comp=list').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      azurite:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/sgte-db01?currentSchema=academico,documentos,public,sistema,tramites
+      SPRING_DATASOURCE_USERNAME: sgte_demo
+      DB_PASSWORD: ${SGTE_DB_PASSWORD:-sgte-local-db-only}
+      JWT_SECRET: ${SGTE_JWT_SECRET:-sgte-local-demo-only-2026-do-not-use-in-production}
+      WHATSAPP_API_KEY: ''
+      GROQ_API_KEY: demo-disabled
+      AZURE_STORAGE_CONNECTION_STRING: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/actuator/health/readiness']
+      interval: 5s
+      timeout: 3s
+      start_period: 40s
+      retries: 20
+
+  backend-aux:
+    build:
+      context: .
+      dockerfile: docker/aux.Dockerfile
+      additional_contexts:
+        aux_source: ${SGTE_AUX_DIR:-../backend-AUX}
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/sga-auxiliar01?currentSchema=public
+      SPRING_DATASOURCE_USERNAME: sgte_demo
+      DB_PASSWORD: ${SGTE_DB_PASSWORD:-sgte-local-db-only}
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:9090/actuator/health/readiness']
+      interval: 5s
+      timeout: 3s
+      start_period: 40s
+      retries: 20
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      additional_contexts:
+        frontend_source: ${SGTE_FRONTEND_DIR:-../frontend-SGTE}
+    depends_on:
+      backend:
+        condition: service_healthy
+      backend-aux:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${SGTE_PORT:-4200}:80'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1/']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  smoke:
+    profiles: [verify]
+    image: node:24-alpine
+    depends_on:
+      frontend:
+        condition: service_healthy
+    volumes:
+      - ./docker/smoke.mjs:/verify/smoke.mjs:ro
+    command: [node, /verify/smoke.mjs, 'http://frontend']
+
+volumes:
+  postgres-data:
+  azurite-data:

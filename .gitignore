@@ -36,3 +36,6 @@ build/
 /src/main/resources/application.properties
 /build_output.txt
 /package-lock.json
+
+# Configuración de Docker Compose
+/.env
